@@ -641,20 +641,33 @@
     const mins = events(today()).filter(e => e.start && e.end)
       .reduce((sum, e) => sum + minutes(e.end) - minutes(e.start), 0);
     const soon = addDays(today(), 7);
+    const hour = new Date().getHours();
+    const greeting = hour < 11 ? 'pagi' : hour < 15 ? 'siang' : hour < 18 ? 'sore' : 'malam';
+    const chip = (value, label) => wrap('span', 'stat', el('b', '', String(value)), ' ' + label);
+    const arabic = el('p', 'arab', 'كَمْ مِنْ عَمَلٍ يَتَصَوَّرُ بِصُوْرَةِ أَعْمَالِ الدُّنْيَا، وَيَصِيْرُ بِحُسْنِ النِّيَّةِ مِنْ أَعْمَالِ الْآخِرَةِ. وَكَمْ مِنْ عَمَلٍ يَتَصَوَّرُ بِصُوْرَةِ أَعْمَالِ الْآخِرَةِ، ثُمَّ يَصِيْرُ مِنْ أَعْمَالِ الدُّنْيَا بِسُوْءِ النِّيَّةِ');
+    arabic.lang = 'ar';
+    arabic.dir = 'rtl';
     return [
       wrap('section', 'hero',
-        el('div', '', fmt(today(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })),
-        el('h1', '', 'Halo, ' + state.profile.name),
-        wrap('div', 'figures',
-          figure(open.filter(t => t.due === today()).length, 'Jatuh tempo hari ini'),
-          figure(open.filter(isLate).length, 'Terlambat'),
-          figure((mins / 60).toLocaleString('id-ID', { maximumFractionDigits: 1 }), 'Jam terjadwal'),
-          figure(all('project').filter(p => p.status !== 'selesai').length, 'Project aktif')),
-        wrap('div', 'tools',
-          button('+ Task', 'btn', () => taskForm()),
-          button('+ Blok waktu', 'btn', () => blockForm()),
-          button('+ Catatan', 'btn', () => noteForm()),
-          button('+ Project', 'btn', () => projectForm()))),
+        wrap('div', 'hero-main',
+          el('div', 'date', fmt(today(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })),
+          el('div', '', 'Selamat ' + greeting + ', ' + state.profile.name),
+          el('h1', '', 'Niatkan semua dengan yang baik, panjang umur segala hal baik'),
+          el('p', 'intro', 'Aplikasi ini digunakan untuk produktivitas dan improvement diri: rencanakan waktu, selesaikan task, dan catat perkembanganmu.'),
+          el('div', '', 'Hari ini ada:'),
+          wrap('div', 'stats-row',
+            chip(open.filter(t => t.due && t.due <= today()).length, 'task jatuh tempo'),
+            chip(open.filter(t => t.due > today() && t.due <= addDays(today(), 3)).length, 'mendekati tenggat'),
+            chip((mins / 60).toLocaleString('id-ID', { maximumFractionDigits: 1 }), 'jam terjadwal'),
+            chip(all('project').filter(p => p.status !== 'selesai').length, 'project aktif')),
+          wrap('div', 'tools',
+            button('+ Task', 'btn solid', () => taskForm()),
+            button('+ Blok waktu', 'btn', () => blockForm()),
+            button('+ Catatan', 'btn', () => noteForm()),
+            button('+ Project', 'btn', () => projectForm()))),
+        wrap('blockquote', 'quote', arabic,
+          el('p', 'meaning', '“Banyak amal perbuatan yang terlihat sebagai perbuatan duniawi, namun berubah menjadi amal akhirat (ibadah) karena baiknya niat. Dan banyak pula amal perbuatan yang terlihat sebagai amal akhirat, namun berubah menjadi amal duniawi karena buruknya niat.”'),
+          el('cite', '', 'HIKMAH TENTANG NIAT'))),
       el('h2', '', 'Jadwal hari ini'), agenda(today()),
       el('h2', '', 'Perlu dikerjakan (terlambat dan 7 hari ke depan)'),
       taskList(open.filter(t => t.due && t.due <= soon).sort(byDue), 'Tidak ada task mendesak.')
