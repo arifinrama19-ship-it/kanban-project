@@ -43,6 +43,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px 14px 96px; }
 
 .hero { background: linear-gradient(135deg, #0b2740, #1f4e79 60%, #2b7bb0); color: #fff; border-radius: 16px; padding: 18px; }
 .hero h1 { margin: 6px 0 12px; }
+.hero .btn { color: var(--text); }
 .hero .figure { background: rgba(255,255,255,.14); }
 .hero .figure span { color: #d8e8f5; }
 .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }
