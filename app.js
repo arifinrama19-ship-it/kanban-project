@@ -8,7 +8,7 @@
 
   const state = {
     email: null, profile: null, boards: [], items: {}, users: [],
-    page: 'home', scopeId: '', projectId: '', query: '', taskView: 'kanban',
+    page: 'home', scopeId: '', noteScope: '', filterOpen: false, projectId: '', query: '', taskView: 'kanban',
     detailId: null, detailTab: 'project', calView: 'week', calDate: null, trackerScope: '',
     external: [], extRange: null, calendars: []
   };
@@ -56,13 +56,14 @@
   const minutes = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, undo) {
     // Dialog modal menutupi halaman, jadi pesan dipindah ke dalamnya.
     (document.querySelector('dialog[open]') || document.body).append($('toast'));
     $('toast').textContent = msg;
+    if (undo) $('toast').append(button('Urungkan', 'undo', () => { $('toast').hidden = true; undo(); }));
     $('toast').hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, undo ? 8000 : 4000);
   }
   window.kanbanError = err => {
     console.error(err);
@@ -90,6 +91,11 @@
     run(store.saveCard(scopeId, id, data));
   }
   const remove = item => run(store.deleteCard(item.scopeId, item.id));
+  // Hapus oleh pengguna: beri kesempatan mengurungkan.
+  function removeUndo(item) {
+    remove(item);
+    toast('Data dihapus.', () => save(item));
+  }
   const stamp = () => ({ updatedAt: Date.now(), updatedBy: state.email });
 
   const lastColumn = b => b.columns[b.columns.length - 1].id;
@@ -106,6 +112,8 @@
     if (task.columnId === columnId) return;
     const done = columnId === lastColumn(scope(task.scopeId));
     save({ ...task, columnId, doneAt: done ? Date.now() : null, ...stamp() });
+    const column = scope(task.scopeId).columns.find(c => c.id === columnId);
+    toast('Task dipindah ke ' + column.name + '.', () => save({ ...task, ...stamp() }));
   }
   function toggleDone(task) {
     const b = scope(task.scopeId);
@@ -324,6 +332,16 @@
     }
   }
 
+  function backup() {
+    const data = { exportedAt: new Date().toISOString(), scopes: state.boards.map(b => ({ ...b, items: state.items[b.id] || [] })) };
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    link.download = 'kanban-cadangan-' + today() + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    toast('Cadangan diunduh.');
+  }
+
   /* ---------- Formulir ---------- */
 
   let formSave, formDelete, formConfirm;
@@ -332,7 +350,7 @@
     $('formTitle').textContent = title;
     const form = $('formDyn');
     const box = $('formFields');
-    box.replaceChildren(...fields.map(f => {
+    const nodes = fields.map(f => {
       if (f.type === 'days') {
         const set = wrap('fieldset', 'full days', el('legend', '', f.label));
         DAYS.forEach((d, i) => {
@@ -359,12 +377,16 @@
         if (input.type === 'text') input.maxLength = f.max || 140;
       }
       input.name = f.name;
+      if (f.type === 'number') { input.min = 0; input.step = 0.25; }
       input.value = f.value || (f.type === 'select' && f.options[0] ? f.options[0][0] : '');
       input.required = !!f.required;
       input.disabled = !!f.disabled;
       if (f.onChange) input.onchange = () => f.onChange(input.value, form);
       return wrap('label', f.half ? 'half' : 'full', f.label, input);
-    }));
+    });
+    const extra = nodes.filter((n, i) => fields[i].more);
+    box.replaceChildren(...nodes.filter((n, i) => !fields[i].more),
+      ...(extra.length ? [wrap('details', 'full more', el('summary', '', 'Detail lainnya'), wrap('div', 'fields', ...extra))] : []));
     formSave = onSave;
     formDelete = onDelete;
     $('btnDelete').hidden = !onDelete || !(isSuper() || anyoneCanDelete);
@@ -421,16 +443,17 @@
             refill(form.elements.projectId, projectOptions(id));
             refill(form.elements.columnId, scope(id).columns.map(c => [c.id, c.name]));
           } },
-        { name: 'projectId', label: 'Project', type: 'select', options: projectOptions(t.scopeId), value: t.projectId, half: true },
-        { name: 'columnId', label: 'Status', type: 'select', options: b.columns.map(c => [c.id, c.name]), value: task ? columnOf(t, b) : t.columnId, half: true },
-        { name: 'priority', label: 'Prioritas', type: 'select', options: [['rendah', 'Rendah'], ['sedang', 'Sedang'], ['tinggi', 'Tinggi']], value: t.priority, half: true },
-        { name: 'assignee', label: 'Penanggung jawab', value: t.assignee, half: true, max: 60 },
         { name: 'due', label: 'Tenggat', type: 'date', value: t.due, half: true },
-        { name: 'planDate', label: 'Jadwalkan tanggal', type: 'date', value: t.planDate },
-        { name: 'start', label: 'Jam mulai', type: 'time', value: t.start, half: true },
-        { name: 'end', label: 'Jam selesai', type: 'time', value: t.end, half: true },
-        { name: 'desc', label: 'Catatan task', type: 'textarea', value: t.desc },
-        { name: 'checklist', label: 'Checklist (satu baris satu tugas, awali "x " jika selesai)', type: 'textarea',
+        { name: 'priority', label: 'Prioritas', type: 'select', options: [['rendah', 'Rendah'], ['sedang', 'Sedang'], ['tinggi', 'Tinggi']], value: t.priority, half: true },
+        { name: 'projectId', label: 'Project', type: 'select', options: projectOptions(t.scopeId), value: t.projectId, half: true, more: true },
+        { name: 'columnId', label: 'Status', type: 'select', options: b.columns.map(c => [c.id, c.name]), value: task ? columnOf(t, b) : t.columnId, half: true, more: true },
+        { name: 'planDate', label: 'Jadwalkan tanggal', type: 'date', value: t.planDate, half: true, more: true },
+        { name: 'estimate', label: 'Estimasi (jam)', type: 'number', value: t.estimate, half: true, more: true },
+        { name: 'start', label: 'Jam mulai', type: 'time', value: t.start, half: true, more: true },
+        { name: 'end', label: 'Jam selesai', type: 'time', value: t.end, half: true, more: true },
+        { name: 'assignee', label: 'Penanggung jawab', value: t.assignee, max: 60, more: true },
+        { name: 'desc', label: 'Catatan task', type: 'textarea', value: t.desc, more: true },
+        { name: 'checklist', label: 'Checklist (satu baris satu tugas, awali "x " jika selesai)', type: 'textarea', more: true,
           value: (t.checklist || []).map(i => (i.done ? 'x ' : '') + i.text).join('\n') }
       ],
       onSave: d => {
@@ -447,7 +470,7 @@
           ...stamp()
         });
       },
-      onDelete: task && (() => remove(task))
+      onDelete: task && (() => removeUndo(task))
     });
   }
 
@@ -468,7 +491,7 @@
         save({ ...(project || { id: newId(), createdAt: Date.now() }), ...d,
           scopeId: project ? project.scopeId : d.scopeId, type: 'project', ...stamp() });
       },
-      onDelete: project && (() => remove(project))
+      onDelete: project && (() => removeUndo(project))
     });
   }
 
@@ -489,7 +512,7 @@
         save({ ...(note || { id: newId(), createdAt: Date.now() }), ...d,
           scopeId: note ? note.scopeId : d.scopeId, type: 'note', ...stamp() });
       },
-      onDelete: note && (() => remove(note))
+      onDelete: note && (() => removeUndo(note))
     });
   }
 
@@ -524,7 +547,7 @@
           title: d.title, date: d.date, start: d.start, end: d.end,
           scopeId: block ? block.scopeId : d.scopeId, type: 'block', ...stamp() });
       },
-      onDelete: block && (() => remove(block))
+      onDelete: block && (() => removeUndo(block))
     });
   }
 
@@ -547,7 +570,7 @@
         save({ ...(routine || { id: newId(), createdAt: Date.now() }), ...d,
           scopeId: routine ? routine.scopeId : d.scopeId, type: 'routine', ...stamp() });
       },
-      onDelete: routine && (() => remove(routine))
+      onDelete: routine && (() => removeUndo(routine))
     });
   }
 
@@ -610,8 +633,17 @@
       button(text, v === value ? 'active' : '', () => onChange(v))));
   }
   const empty = text => el('p', 'empty', text);
+  // Alamat mencatat menu, supaya refresh dan tombol back kembali ke tempat yang sama.
+  function readAddress() {
+    const [page, id] = location.hash.slice(1).split('/');
+    state.page = PAGES.some(p => p[0] === page) ? page : 'home';
+    state.detailId = state.page === 'scopes' && id ? decodeURIComponent(id) : null;
+  }
+  const address = () => '#' + state.page + (state.page === 'scopes' && state.detailId ? '/' + encodeURIComponent(state.detailId) : '');
+  window.addEventListener('popstate', () => { readAddress(); render(); });
   const go = (page, extra) => {
     Object.assign(state, { page, query: '' }, extra);
+    if (location.hash !== address()) history.pushState(null, '', address());
     render();
     window.scrollTo(0, 0);
   };
@@ -676,9 +708,10 @@
   function agenda(date, scopeId) {
     const list = events(date, scopeId);
     if (!list.length) return empty('Tidak ada jadwal.');
-    return wrap('div', 'list', ...list.map(e => clickable(wrap('div', 'row-item agenda ' + e.kind,
+    const clash = new Set(window.KanbanPlan.conflicts(list).flat());
+    return wrap('div', 'list', ...list.map(e => clickable(wrap('div', 'row-item agenda ' + e.kind + (clash.has(e) ? ' clash' : ''),
       el('span', 'time', timeText(e)),
-      wrap('div', 'info', el('div', 'title', e.title), el('small', '', e.calName !== undefined ? e.calName : scope(e.scopeId).name))), e.open)));
+      wrap('div', 'info', el('div', 'title', e.title), el('small', '', (e.calName !== undefined ? e.calName : scope(e.scopeId).name) + (clash.has(e) ? ' · ⚠ bentrok' : '')))), e.open)));
   }
 
   function stats(tasks) {
@@ -736,8 +769,8 @@
   function homePage() {
     const tasks = all('task');
     const open = tasks.filter(t => !isDone(t));
-    const mins = events(today()).filter(e => e.start && e.end)
-      .reduce((sum, e) => sum + minutes(e.end) - minutes(e.start), 0);
+    const mins = window.KanbanPlan.busyMinutes(events(today()));
+    const compact = localStorage.getItem('kanban-hero') === 'compact';
     const soon = addDays(today(), 7);
     const hour = new Date().getHours();
     const greeting = hour < 11 ? 'pagi' : hour < 15 ? 'siang' : hour < 18 ? 'sore' : 'malam';
@@ -746,7 +779,7 @@
     arabic.lang = 'ar';
     arabic.dir = 'rtl';
     return [
-      wrap('section', 'hero',
+      wrap('section', 'hero' + (compact ? ' compact' : ''),
         wrap('div', 'hero-main',
           el('div', 'date', fmt(today(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })),
           el('div', '', 'Selamat ' + greeting + ', ' + state.profile.name),
@@ -762,7 +795,11 @@
             button('+ Task', 'btn solid', () => taskForm()),
             button('+ Blok waktu', 'btn', () => blockForm()),
             button('+ Catatan', 'btn', () => noteForm()),
-            button('+ Project', 'btn', () => projectForm()))),
+            button('+ Project', 'btn', () => projectForm()),
+            button(compact ? 'Tampilkan kutipan' : 'Ringkas', 'btn', () => {
+              localStorage.setItem('kanban-hero', compact ? '' : 'compact');
+              render();
+            }))),
         wrap('blockquote', 'quote', arabic,
           el('p', 'meaning', '“Banyak amal perbuatan yang terlihat sebagai perbuatan duniawi, namun berubah menjadi amal akhirat (ibadah) karena baiknya niat. Dan banyak pula amal perbuatan yang terlihat sebagai amal akhirat, namun berubah menjadi amal duniawi karena buruknya niat.”'),
           el('cite', '', 'HIKMAH TENTANG NIAT'))),
@@ -820,8 +857,18 @@
       };
 
       // Jadwal yang bertabrakan dibagi ke jalur bersebelahan.
+      const back = window.KanbanPlan.background(lists[i]);
+      const clash = new Set(window.KanbanPlan.conflicts(lists[i]).flat());
+      back.forEach(e => {
+        const [from, to] = window.KanbanPlan.span(e);
+        const node = clickable(wrap('div', 'event backdrop ' + e.kind, el('b', '', e.title)), e.open);
+        node.title = timeText(e) + ' · ' + e.title;
+        node.style.top = (from - first * 60) / 60 * HOUR + 'px';
+        node.style.height = (to - from) / 60 * HOUR - 2 + 'px';
+        body.append(node);
+      });
       const lanes = [];
-      const placed = lists[i].filter(e => e.start).map(e => {
+      const placed = lists[i].filter(e => e.start && !back.has(e)).map(e => {
         const from = minutes(e.start);
         const to = e.end ? Math.max(minutes(e.end), from + 20) : from + 60;
         let lane = lanes.findIndex(end => end <= from);
@@ -830,11 +877,15 @@
         return { e, from, to, lane };
       });
       placed.forEach(({ e, from, to, lane }) => {
-        const node = clickable(wrap('div', 'event ' + e.kind, el('b', '', e.title), el('span', '', timeText(e))), e.open);
+        const node = clickable(wrap('div', 'event ' + e.kind + (clash.has(e) ? ' clash' : ''),
+          el('b', '', (clash.has(e) ? '⚠ ' : '') + e.title), el('span', '', timeText(e))), e.open);
+        node.title = timeText(e) + ' · ' + e.title + (clash.has(e) ? ' (bentrok)' : '');
         node.style.top = (from - first * 60) / 60 * HOUR + 'px';
         node.style.height = (to - from) / 60 * HOUR - 2 + 'px';
-        node.style.left = lane / lanes.length * 100 + '%';
-        node.style.width = 100 / lanes.length + '%';
+        // Jadwal latar diberi ruang di kiri supaya tetap terlihat dan bisa diklik.
+        const inset = back.size ? 18 : 0;
+        node.style.left = `calc(${inset}px + (100% - ${inset}px) * ${lane / lanes.length})`;
+        node.style.width = `calc((100% - ${inset}px) / ${lanes.length})`;
         if (e.color) node.style.borderLeft = '4px solid ' + e.color;
         body.append(node);
       });
@@ -856,7 +907,11 @@
     const list = new Map(state.external.map(ev => [ev.calendarId, ev]));
     if (list.size < 2) return null;
     const hidden = hiddenCalendars();
-    return wrap('div', 'cal-filter', el('small', 'muted', 'Tampilkan kalender:'), ...[...list].map(([id, ev]) => {
+    const box = wrap('details', 'cal-filter',
+      el('summary', 'btn small', 'Kalender (' + [...list.keys()].filter(id => !hidden.has(id)).length + '/' + list.size + ')'));
+    box.open = state.filterOpen;
+    box.ontoggle = () => { state.filterOpen = box.open; };
+    box.append(wrap('div', 'cal-filter-list', ...[...list].map(([id, ev]) => {
       const dot = el('i');
       dot.style.background = ev.color || '#188038';
       const node = button('', 'cal-toggle' + (hidden.has(id) ? ' off' : ''), () => {
@@ -866,7 +921,8 @@
       });
       node.append(dot, ev.calName.trim() || 'Kalender');
       return node;
-    }));
+    })));
+    return box;
   }
   function monthChip(e) {
     const title = e.title.replace(/^\[[^\]]*\]\s*/, '');
@@ -901,6 +957,19 @@
       }));
   }
 
+  function openAssistant() {
+    const names = new Map(state.external.map(ev => [ev.calendarId, ev.calName.trim() || 'Kalender']));
+    window.KanbanAI.open({
+      calendars: [...names].map(([id, name]) => ({ id, name })),
+      notice: store.connectCalendar && !state.extRange
+        ? 'Jadwal Google Calendar belum dimuat. Klik Hubungkan Calendar dulu supaya analisisnya lengkap.' : '',
+      events: date => events(date).map(e => ({ title: e.title, start: e.start, end: e.end, kind: e.kind, calendarId: e.calendarId,
+        source: e.calName !== undefined ? e.calName : scope(e.scopeId).name })),
+      tasks: all('task').filter(t => !isDone(t)).map(t => ({ title: t.title, scope: scope(t.scopeId).name, due: t.due,
+        priority: t.priority, planDate: t.planDate, start: t.start, end: t.end, estimate: t.estimate }))
+    });
+  }
+
   function calendarPage() {
     // Pindah ke tanggal di luar rentang yang sudah diambil: ambil lagi.
     if (state.extRange && (state.calDate < state.extRange.from || state.calDate > state.extRange.to)) scheduleSync(300);
@@ -910,6 +979,7 @@
       : fmt(state.calDate, { month: 'long', year: 'numeric' });
     return [
       heading('Time Blocking',
+        button('✨ AI Schedule Assistant', 'btn ai-open', openAssistant),
         button('+ Rutinitas', 'btn', () => routineForm()),
         button('+ Blok waktu', 'btn primary', () => blockForm(null, { date: state.calDate }))),
       wrap('div', 'tools',
@@ -933,6 +1003,7 @@
       const kinds = SCOPE_TYPES.filter(k => state.boards.some(x => (x.kind || 'Lainnya') === k));
       return [
         heading('Scope Kerja',
+          button('Unduh data', 'btn', backup),
           isSuper() && store.connectCalendar ? button('Impor data lama', 'btn', importForm) : null,
           isSuper() ? button('+ Scope baru', 'btn primary', () => scopeForm(null)) : null),
         el('p', 'muted', 'Setiap scope (kantor, freelance, usaha) punya project, task, catatan, dan jadwal sendiri.'),
@@ -1037,7 +1108,11 @@
     const view = state.taskView;
     // Kanban butuh satu scope karena tiap scope punya kolom sendiri.
     if (!scope(state.scopeId) && (view === 'kanban' || state.scopeId)) {
-      state.scopeId = view === 'kanban' && state.boards[0] ? state.boards[0].id : '';
+      // Scope terakhir yang dibuka; kalau belum ada, yang task terbukanya paling banyak.
+      const openCount = b => all('task', b.id).filter(t => !isDone(t)).length;
+      const last = scope(localStorage.getItem('kanban-last-scope'));
+      const busiest = state.boards.slice().sort((a, z) => openCount(z) - openCount(a))[0];
+      state.scopeId = view === 'kanban' && state.boards[0] ? (last || busiest).id : '';
     }
     if (state.projectId && !all('project', state.scopeId).some(p => p.id === state.projectId)) state.projectId = '';
     const scopeChoices = view === 'kanban' ? scopeOptions() : [['', 'Semua scope'], ...scopeOptions()];
@@ -1054,7 +1129,7 @@
     return [
       heading('Task & Kanban', button('+ Task', 'btn primary', () => taskForm(null, { projectId: state.projectId }))),
       wrap('div', 'tools',
-        picker(state.scopeId, scopeChoices, v => { state.scopeId = v; state.projectId = ''; render(); }),
+        picker(state.scopeId, scopeChoices, v => { localStorage.setItem('kanban-last-scope', v); state.scopeId = v; state.projectId = ''; render(); }),
         picker(state.projectId, [['', 'Semua project'], ...all('project', state.scopeId).map(p => [p.id, p.name])],
           v => { state.projectId = v; render(); }),
         toggle([['kanban', 'Kanban'], ['list', 'Daftar']], view, v => { state.taskView = v; render(); })),
@@ -1063,6 +1138,8 @@
     ];
   }
 
+  const activity = b => all('task', b.id).filter(t => !isDone(t)).length * 2
+    + all('project', b.id).filter(p => p.status !== 'selesai').length;
   function trackerPage() {
     if (state.trackerScope && !scope(state.trackerScope)) state.trackerScope = '';
     const id = state.trackerScope;
@@ -1075,18 +1152,19 @@
       wrap('div', 'tools', picker(id, [['', 'Semua scope'], ...scopeOptions()], v => { state.trackerScope = v; render(); })),
       wrap('div', 'figures', figure(s.open, 'Task terbuka'), figure(s.late, 'Terlambat', s.late ? 'bad' : ''),
         figure(s.week, 'Selesai 7 hari'), figure(s.percent + '%', 'Task selesai')),
-      el('h2', '', 'Per scope'), grid(state.boards.filter(b => !id || b.id === id).map(scopeCard), 'Belum ada scope.'),
+      el('h2', '', 'Per scope'), grid(state.boards.filter(b => !id || b.id === id)
+        .sort((a, z) => activity(z) - activity(a)).map(scopeCard), 'Belum ada scope.'),
       el('h2', '', 'Per project'), grid(projects.map(projectCard), 'Belum ada project.'),
       el('h2', '', 'Task terlambat'), taskList(all('task', id).filter(isLate).sort(byDue), 'Tidak ada yang terlambat.')
     ];
   }
 
   function notesPage() {
-    if (state.scopeId && !scope(state.scopeId)) state.scopeId = '';
+    if (state.noteScope && !scope(state.noteScope)) state.noteScope = '';
     const result = el('div');
     const fill = () => {
       const q = state.query.toLowerCase();
-      const notes = all('note', state.scopeId)
+      const notes = all('note', state.noteScope)
         .filter(n => !q || (n.title + ' ' + (n.body || '')).toLowerCase().includes(q))
         .sort((a, z) => z.updatedAt - a.updatedAt);
       result.replaceChildren(grid(notes.map(noteCard), 'Belum ada catatan.'));
@@ -1094,7 +1172,7 @@
     fill();
     return [
       heading('Catatan', button('+ Catatan', 'btn primary', () => noteForm())),
-      wrap('div', 'tools', picker(state.scopeId, [['', 'Semua scope'], ...scopeOptions()], v => { state.scopeId = v; render(); })),
+      wrap('div', 'tools', picker(state.noteScope, [['', 'Semua scope'], ...scopeOptions()], v => { state.noteScope = v; render(); })),
       searchBox('Cari catatan', fill),
       result
     ];
@@ -1197,7 +1275,8 @@
     stopItems();
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     Object.assign(state, { email: user && user.email, profile: null, boards: [], users: [],
-      page: 'home', scopeId: '', projectId: '', detailId: null, calDate: today(), external: [], extRange: null });
+      scopeId: '', noteScope: '', projectId: '', calDate: today(), external: [], extRange: null });
+    readAddress();
     if (!user) return showGate('Masuk dengan akun Google yang sudah didaftarkan.', { login: true });
 
     showGate('Memuat data...');

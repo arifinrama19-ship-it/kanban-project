@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#1f4e79">
   <title>Kanban Project</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="styles.css?v=7">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <div id="demoBanner" class="banner" hidden>
@@ -69,13 +70,17 @@
     </form>
   </dialog>
 
+  <dialog id="dlgAI" aria-label="AI Schedule Assistant"></dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="firebase-config.js?v=7"></script>
-  <script src="initial-data.js?v=7"></script>
-  <script src="store.js?v=7"></script>
-  <script src="calendar.js?v=7"></script>
-  <script src="importer.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="firebase-config.js?v=8"></script>
+  <script src="initial-data.js?v=8"></script>
+  <script src="store.js?v=8"></script>
+  <script src="calendar.js?v=8"></script>
+  <script src="importer.js?v=8"></script>
+  <script src="plan.js?v=8"></script>
+  <script src="ai.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
