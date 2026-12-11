@@ -847,18 +847,56 @@
     return wrap('div', 'cal ' + (dates.length > 1 ? 'week' : 'single'), labels, ...columns);
   }
 
+  // Kalender yang disembunyikan di tampilan Bulan (hanya di perangkat ini, sinkron tidak terpengaruh).
+  const HIDDEN_KEY = 'kanban-hidden-calendars';
+  function hiddenCalendars() {
+    try { return new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY)) || []); } catch (e) { return new Set(); }
+  }
+  function calendarFilter() {
+    const list = new Map(state.external.map(ev => [ev.calendarId, ev]));
+    if (list.size < 2) return null;
+    const hidden = hiddenCalendars();
+    return wrap('div', 'cal-filter', el('small', 'muted', 'Tampilkan kalender:'), ...[...list].map(([id, ev]) => {
+      const dot = el('i');
+      dot.style.background = ev.color || '#188038';
+      const node = button('', 'cal-toggle' + (hidden.has(id) ? ' off' : ''), () => {
+        hidden.has(id) ? hidden.delete(id) : hidden.add(id);
+        localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden]));
+        render();
+      });
+      node.append(dot, ev.calName.trim() || 'Kalender');
+      return node;
+    }));
+  }
+  function monthChip(e) {
+    const title = e.title.replace(/^\[[^\]]*\]\s*/, '');
+    const holiday = e.kind === 'google' && e.calendarId.includes('#holiday@');
+    const node = wrap('div', 'chip ' + e.kind + (holiday ? ' holiday' : ''),
+      e.start ? el('b', '', e.start) : null, ' ' + title);
+    node.title = timeText(e) + ' · ' + e.title + (e.calName ? ' (' + e.calName.trim() + ')' : '');
+    if (e.color && !holiday) {
+      node.style.borderLeftColor = e.color;
+      node.style.background = e.color + '2e';
+    }
+    return node;
+  }
+
   function monthGrid() {
     const d = parse(state.calDate);
     const month = d.getMonth();
-    const start = weekStart(iso(new Date(d.getFullYear(), month, 1)));
-    const cells = Array.from({ length: 42 }, (_, i) => addDays(start, i));
+    const first = new Date(d.getFullYear(), month, 1);
+    const start = weekStart(iso(first));
+    // Hanya minggu yang berisi tanggal bulan ini.
+    const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(d.getFullYear(), month + 1, 0).getDate()) / 7);
+    const cells = Array.from({ length: weeks * 7 }, (_, i) => addDays(start, i));
+    const hidden = hiddenCalendars();
     return wrap('div', 'month', ...[1, 2, 3, 4, 5, 6, 0].map(i => el('div', 'month-head', DAYS[i])),
       ...cells.map(date => {
-        const list = events(date).filter(e => e.kind !== 'routine');
+        // Hari libur dan acara tanpa jam di atas, sisanya urut jam.
+        const list = events(date).filter(e => e.kind !== 'routine' && !(e.kind === 'google' && hidden.has(e.calendarId)));
         const cell = el('div', 'day' + (parse(date).getMonth() !== month ? ' out' : '') + (date === today() ? ' today' : ''));
-        cell.append(el('strong', '', String(parse(date).getDate())),
-          ...list.slice(0, 3).map(e => el('div', 'chip ' + e.kind, e.title)));
-        if (list.length > 3) cell.append(el('small', 'muted', '+' + (list.length - 3) + ' lagi'));
+        cell.append(el('strong', '', String(parse(date).getDate())), ...list.slice(0, 6).map(monthChip));
+        if (list.length > 6) cell.append(el('small', 'more', '+' + (list.length - 6) + ' lagi'));
         return clickable(cell, () => { state.calView = 'day'; state.calDate = date; render(); });
       }));
   }
@@ -881,6 +919,7 @@
         el('strong', '', title), el('span', 'grow'),
         toggle([['day', 'Hari'], ['week', 'Minggu'], ['month', 'Bulan']], state.calView, v => { state.calView = v; render(); })),
       wrap('div', 'legend', el('span', 'chip routine', 'Rutin'), el('span', 'chip block', 'Blok jadwal'), el('span', 'chip task', 'Task terjadwal'), el('span', 'chip google', 'Google Calendar')),
+      state.calView === 'month' ? calendarFilter() : null,
       state.calView === 'month' ? monthGrid()
         : timeGrid(state.calView === 'day' ? [state.calDate] : Array.from({ length: 7 }, (_, i) => addDays(monday, i)))
     ];
