@@ -69,6 +69,14 @@
       },
       signIn: () => A.signInWithPopup(auth, provider),
       signOut: () => A.signOut(auth),
+      // Minta izin Google Calendar; token berlaku sekitar 1 jam.
+      async connectCalendar() {
+        const calendar = new A.GoogleAuthProvider();
+        calendar.addScope('https://www.googleapis.com/auth/calendar.events');
+        calendar.setCustomParameters({ login_hint: auth.currentUser.email });
+        const result = await A.reauthenticateWithPopup(auth.currentUser, calendar);
+        return A.GoogleAuthProvider.credentialFromResult(result).accessToken;
+      },
       watchProfile(email, cb) {
         return F.onSnapshot(F.doc(db, 'users', email), s => cb(s.exists() ? s.data() : null), fail);
       },

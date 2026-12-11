@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <div id="demoBanner" class="banner" hidden>
@@ -18,6 +18,7 @@
   <header id="topbar" hidden>
     <strong class="brand">Kanban Project</strong>
     <span id="who" class="who"></span>
+    <button id="btnCalendar" class="btn ghost" hidden>Hubungkan Calendar</button>
     <button id="btnTeam" class="btn ghost" hidden>Kelola Tim</button>
     <button id="btnLogout" class="btn ghost">Keluar</button>
   </header>
@@ -30,57 +31,18 @@
     <button id="btnSwitch" class="btn" hidden>Ganti akun</button>
   </section>
 
-  <main id="app" hidden>
-    <nav class="boardbar">
-      <div id="tabs" class="tabs"></div>
-      <button id="btnNewBoard" class="btn small" hidden>+ Papan</button>
-      <button id="btnEditBoard" class="btn small" hidden>Atur Papan</button>
-    </nav>
-    <input id="search" class="search" type="search" placeholder="Cari kartu atau penanggung jawab">
-    <div id="columns" class="columns"></div>
-  </main>
+  <main id="app" hidden></main>
+  <nav id="nav" class="nav" hidden></nav>
 
-  <dialog id="dlgCard">
-    <form method="dialog" id="formCard">
-      <h2 id="cardHeading">Kartu</h2>
-      <label>Judul<input name="title" required maxlength="140"></label>
-      <label>Catatan<textarea name="desc" rows="3" maxlength="4000"></textarea></label>
-      <div class="row">
-        <label>Kolom<select name="columnId"></select></label>
-        <label>Prioritas
-          <select name="priority">
-            <option value="rendah">Rendah</option>
-            <option value="sedang">Sedang</option>
-            <option value="tinggi">Tinggi</option>
-          </select>
-        </label>
-      </div>
-      <div class="row">
-        <label>Penanggung jawab<input name="assignee" maxlength="60"></label>
-        <label>Tenggat<input name="due" type="date"></label>
-      </div>
-      <label>Checklist (satu baris satu tugas, awali "x " jika selesai)
-        <textarea name="checklist" rows="4" maxlength="4000"></textarea>
-      </label>
+  <dialog id="dlgForm">
+    <form method="dialog" id="formDyn">
+      <h2 id="formTitle"></h2>
+      <div id="formFields" class="fields"></div>
       <div class="actions">
-        <button type="button" id="btnDeleteCard" class="btn danger">Hapus</button>
+        <button type="button" id="btnDelete" class="btn danger">Hapus</button>
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Batal</button>
-        <button class="btn primary" value="save">Simpan</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog id="dlgBoard">
-    <form method="dialog" id="formBoard">
-      <h2 id="boardHeading">Papan</h2>
-      <label>Nama papan<input name="name" required maxlength="60"></label>
-      <label>Kolom (satu baris satu kolom)<textarea name="columns" rows="6" required></textarea></label>
-      <div class="actions">
-        <button type="button" id="btnDeleteBoard" class="btn danger">Hapus papan</button>
-        <span class="grow"></span>
-        <button type="button" class="btn" data-close>Batal</button>
-        <button class="btn primary" value="save">Simpan</button>
+        <button class="btn primary">Simpan</button>
       </div>
     </form>
   </dialog>
@@ -98,7 +60,7 @@
           <option value="super">Super User</option>
         </select>
       </label>
-      <fieldset id="memberBoards"><legend>Papan yang boleh diakses</legend></fieldset>
+      <fieldset id="memberBoards"><legend>Scope yang boleh diakses</legend></fieldset>
       <div class="actions">
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Tutup</button>
@@ -109,9 +71,10 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="firebase-config.js"></script>
-  <script src="initial-data.js"></script>
-  <script src="store.js"></script>
-  <script src="app.js"></script>
+  <script src="firebase-config.js?v=3"></script>
+  <script src="initial-data.js?v=3"></script>
+  <script src="store.js?v=3"></script>
+  <script src="calendar.js?v=3"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
