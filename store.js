@@ -70,10 +70,12 @@
       signIn: () => A.signInWithPopup(auth, provider),
       signOut: () => A.signOut(auth),
       // Minta izin Google Calendar; token berlaku sekitar 1 jam.
-      async connectCalendar() {
+      async connectCalendar(withSheets) {
         const calendar = new A.GoogleAuthProvider();
         calendar.addScope('https://www.googleapis.com/auth/calendar.events');
         calendar.addScope('https://www.googleapis.com/auth/calendar.calendarlist.readonly');
+        calendar.addScope('https://www.googleapis.com/auth/calendar.app.created');
+        if (withSheets) calendar.addScope('https://www.googleapis.com/auth/spreadsheets.readonly');
         calendar.setCustomParameters({ login_hint: auth.currentUser.email });
         const result = await A.reauthenticateWithPopup(auth.currentUser, calendar);
         return A.GoogleAuthProvider.credentialFromResult(result).accessToken;
