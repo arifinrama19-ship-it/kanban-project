@@ -35,12 +35,12 @@
   const signature = e => JSON.stringify([e.title, e.date, e.start, e.end, e.days || null]);
 
   // Ubah data aplikasi menjadi daftar acara yang seharusnya ada di Calendar.
-  function entries({ tasks, blocks, routines }) {
+  function entries({ tasks, blocks, routines, projects = [] }) {
     const list = [];
     const add = (kind, item, suffix, fields) => {
       const e = { kind, item, id: eventId(item.scopeId, item.id, suffix), title: item.title,
         scopeName: item.scopeName, done: !!item.done, updatedAt: item.updatedAt || 0,
-        start: '', end: '', ...fields };
+        start: '', end: '', calendarId: item.calendarId || 'primary', ...fields };
       if (e.start && (!e.end || e.end <= e.start)) e.end = plusHour(e.start);
       if (!e.start) e.end = '';
       list.push(e);
@@ -50,7 +50,7 @@
         add('plan', t, 's', { date: t.planDate, start: t.start || '', end: t.end || '' });
         if (t.linked) list[list.length - 1].link = t.linked;
       }
-      if (t.due) add('due', t, 'd', { date: t.due });
+      if (t.due && !t.done) add('due', t, 'd', { date: t.due });
     });
     blocks.forEach(b => add('block', b, 'b', { date: b.date, start: b.start, end: b.end }));
     routines.forEach(r => {
@@ -59,6 +59,10 @@
       while (!r.days.includes(new Date(date + 'T00:00').getDay())) date = addDays(date, 1);
       add('routine', r, 'r', { date, start: r.start, end: r.end, days: r.days });
     });
+    projects.filter(p => p.status !== 'selesai').forEach(p => {
+      const date = p.due || iso(new Date(p.createdAt || Date.now()));
+      add('project', { ...p, title: p.name }, 'p', { date });
+    });
     return list;
   }
 
@@ -66,6 +70,7 @@
     const email = minutes => ({ method: 'email', minutes });
     const popup = minutes => ({ method: 'popup', minutes });
     if (e.done) return [];
+    if (e.kind === 'project') return [popup(900)];
     if (e.kind === 'due') return [email(900), popup(900)]; // jam 09.00 sehari sebelumnya
     if (e.kind === 'plan') return e.start ? [email(60), popup(10)] : [email(900)];
     return [popup(10)]; // blok dan rutinitas tanpa email supaya inbox tidak penuh
@@ -75,7 +80,7 @@
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const at = time => ({ dateTime: e.date + 'T' + time + ':00', timeZone });
     return {
-      summary: (e.done ? '✓ ' : '') + (e.kind === 'due' ? 'Tenggat: ' : '') + e.title,
+      summary: (e.done ? '✓ ' : '') + ({ due: 'Tenggat: ', project: 'Project: ' }[e.kind] || '') + e.title,
       description: 'Dari Kanban Project' + (e.scopeName ? ' · ' + e.scopeName : ''),
       status: 'confirmed',
       start: e.start ? at(e.start) : { date: e.date },
@@ -87,7 +92,7 @@
   }
 
   function read(event) {
-    const title = (event.summary || '').replace(/^✓ /, '').replace(/^Tenggat: /, '').trim();
+    const title = (event.summary || '').replace(/^✓ /, '').replace(/^(Tenggat|Project): /, '').replace(/^\[Task\] /, '').trim();
     if (event.start.date) return { title, date: event.start.date, start: '', end: '' };
     const a = new Date(event.start.dateTime);
     const z = new Date(event.end.dateTime);
@@ -96,37 +101,37 @@
   }
 
   // apply(entry, perubahan) dipanggil bila acara diubah di Calendar; null = dihapus di Calendar.
-  async function sync({ token, data, apply, fetchFn }) {
+  // calendars = semua kalender yang bisa ditulis, supaya acara yang pindah scope ikut dibersihkan.
+  async function sync({ token, data, apply, calendars = [], fetchFn }) {
     const request = client(token, fetchFn);
-    const call = (method, path, payload) => request(method, eventsPath('primary') + path, payload);
-
-    const found = new Map();
-    let page = '';
-    do {
-      const result = await call('GET', '?privateExtendedProperty=kp%3D1&showDeleted=true&maxResults=2500' +
-        (page ? '&pageToken=' + encodeURIComponent(page) : ''));
-      (result.items || []).forEach(ev => found.set(ev.id, ev));
-      page = result.nextPageToken;
-    } while (page);
-
     const tally = { toCalendar: 0, fromCalendar: 0, removed: 0 };
     const oldest = addDays(iso(new Date()), -30);
     const list = entries(data);
-
-    const push = async e => { await call('PUT', '/' + e.id, body(e)); tally.toCalendar++; };
-    const markSig = (e, sig) => call('PATCH', '/' + e.id, { extendedProperties: { private: { sig } } }).catch(() => {});
+    const targets = new Set(['primary', ...calendars, ...list.filter(e => !e.link).map(e => e.calendarId)]);
 
     // Acara asli milik pengguna: hanya judul dan waktunya yang disentuh, tidak pernah dihapus.
     async function syncLinked(e) {
-      const path = eventsPath(e.link.calendarId) + '/' + e.link.eventId;
-      let ev;
-      try { ev = await request('GET', path); }
-      catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
-      if (!ev || ev.status === 'cancelled') {
+      const get = async calendarId => {
+        try {
+          const ev = await request('GET', eventsPath(calendarId) + '/' + e.link.eventId);
+          return ev.status === 'cancelled' ? null : { ev, path: eventsPath(calendarId) + '/' + e.link.eventId };
+        } catch (err) {
+          if (err.status !== 404 && err.status !== 410) throw err;
+          return null;
+        }
+      };
+      // Bila sudah dipindahkan, cari di kalender scope.
+      let hit = null;
+      for (const id of new Set([e.link.calendarId, e.calendarId, 'primary'])) {
+        hit = await get(id);
+        if (hit) break;
+      }
+      if (!hit) {
         await apply(e, null);
         tally.fromCalendar++;
         return;
       }
+      const { ev, path } = hit;
       const props = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const mine = signature(e);
       const done = e.done ? '1' : '0';
@@ -149,60 +154,93 @@
       tally.fromCalendar++;
     }
 
-    for (const e of list) {
-      if (e.link) { await syncLinked(e); continue; }
-      let ev = found.get(e.id);
-      if (!ev) {
-        if (!e.days && e.date < oldest) continue; // data lama tidak dikirim
-        try {
-          await call('POST', '', { id: e.id, ...body(e) });
-          tally.toCalendar++;
+    async function syncCalendar(calendarId) {
+      const base = eventsPath(calendarId);
+      const call = (method, path, payload) => request(method, base + path, payload);
+      const found = new Map();
+      let page = '';
+      do {
+        const result = await call('GET', '?privateExtendedProperty=kp%3D1&showDeleted=true&maxResults=2500' +
+          (page ? '&pageToken=' + encodeURIComponent(page) : ''));
+        (result.items || []).forEach(ev => found.set(ev.id, ev));
+        page = result.nextPageToken;
+      } while (page);
+
+      const mineHere = list.filter(e => !e.link && e.calendarId === calendarId);
+      const push = async e => { await call('PUT', '/' + e.id, body(e)); tally.toCalendar++; };
+      const markSig = (e, sig) => call('PATCH', '/' + e.id, { extendedProperties: { private: { sig } } }).catch(() => {});
+
+      for (const e of mineHere) {
+        let ev = found.get(e.id);
+        if (!ev) {
+          if (!e.days && e.kind !== 'project' && e.date < oldest) continue; // data lama tidak dikirim
+          try {
+            await call('POST', '', { id: e.id, ...body(e) });
+            tally.toCalendar++;
+            continue;
+          } catch (err) {
+            if (err.status !== 409) throw err;
+            ev = await call('GET', '/' + e.id);
+          }
+        }
+        const props = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        const mine = signature(e);
+        const stale = props.sig !== mine || props.done !== (e.done ? '1' : '0');
+
+        if (ev.status === 'cancelled') {
+          if (props.sig && props.sig !== mine) await push(e);      // diubah di aplikasi: hidupkan lagi
+          else if (e.kind === 'plan' || e.kind === 'block') {      // dihapus di Calendar
+            await apply(e, null);
+            await markSig(e, 'x');
+            tally.fromCalendar++;
+          }
           continue;
-        } catch (err) {
-          if (err.status !== 409) throw err;
-          ev = await call('GET', '/' + e.id);
         }
-      }
-      const props = (ev.extendedProperties && ev.extendedProperties.private) || {};
-      const mine = signature(e);
-      const stale = props.sig !== mine || props.done !== (e.done ? '1' : '0');
+        if (e.kind === 'routine' || e.kind === 'project') { if (stale) await push(e); continue; }
 
-      if (ev.status === 'cancelled') {
-        if (props.sig && props.sig !== mine) await push(e);      // diubah di aplikasi: hidupkan lagi
-        else if (e.kind === 'plan' || e.kind === 'block') {      // dihapus di Calendar
-          await apply(e, null);
-          await markSig(e, 'x');
+        const remote = read(ev);
+        const theirs = signature({ ...remote, days: null });
+        if (theirs === mine) { if (stale) await push(e); continue; }
+
+        let pull;
+        if (theirs === props.sig) pull = false;                    // hanya aplikasi yang berubah
+        else if (props.sig === mine) pull = true;                  // hanya Calendar yang berubah
+        else pull = Date.parse(ev.updated) > e.updatedAt;          // dua-duanya: yang terbaru menang
+        if (e.kind === 'block' && !remote.start) pull = false;     // blok wajib punya jam
+
+        if (pull) {
+          await apply(e, remote);
+          await markSig(e, theirs);
           tally.fromCalendar++;
-        }
-        continue;
+        } else await push(e);
       }
-      if (e.kind === 'routine') { if (stale) await push(e); continue; }
 
-      const remote = read(ev);
-      const theirs = signature({ ...remote, days: null });
-      if (theirs === mine) { if (stale) await push(e); continue; }
-
-      let pull;
-      if (theirs === props.sig) pull = false;                    // hanya aplikasi yang berubah
-      else if (props.sig === mine) pull = true;                  // hanya Calendar yang berubah
-      else pull = Date.parse(ev.updated) > e.updatedAt;          // dua-duanya: yang terbaru menang
-      if (e.kind === 'block' && !remote.start) pull = false;     // blok wajib punya jam
-
-      if (pull) {
-        await apply(e, remote);
-        await markSig(e, theirs);
-        tally.fromCalendar++;
-      } else await push(e);
+      // Acara yang datanya sudah dihapus, dikosongkan, atau pindah kalender.
+      const wanted = new Set(mineHere.map(e => e.id));
+      for (const ev of found.values()) {
+        if (wanted.has(ev.id) || ev.status === 'cancelled' || ev.recurringEventId) continue;
+        await call('PATCH', '/' + ev.id, { status: 'cancelled', extendedProperties: { private: { sig: 'x' } } });
+        tally.removed++;
+      }
     }
 
-    // Acara yang datanya sudah dihapus atau jadwalnya dikosongkan.
-    const wanted = new Set(list.filter(e => !e.link).map(e => e.id));
-    for (const ev of found.values()) {
-      if (wanted.has(ev.id) || ev.status === 'cancelled' || ev.recurringEventId) continue;
-      await call('PATCH', '/' + ev.id, { status: 'cancelled', extendedProperties: { private: { sig: 'x' } } });
-      tally.removed++;
-    }
+    for (const e of list) if (e.link) await syncLinked(e);
+    for (const calendarId of targets) await syncCalendar(calendarId);
     return tally;
+  }
+
+  async function calendars({ token, fetchFn }) {
+    const result = await client(token, fetchFn)('GET', '/users/me/calendarList?maxResults=250');
+    return result.items.map(c => ({ id: c.primary ? 'primary' : c.id, name: c.summaryOverride || c.summary || '',
+      writable: c.accessRole === 'owner' || c.accessRole === 'writer' }));
+  }
+  async function createCalendar({ token, name, fetchFn }) {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const made = await client(token, fetchFn)('POST', '/calendars', { summary: name, timeZone });
+    return made.id;
+  }
+  async function move({ token, eventId, to, fetchFn }) {
+    await client(token, fetchFn)('POST', eventsPath('primary') + '/' + eventId + '/move?destination=' + encodeURIComponent(to));
   }
 
   // Bentuk waktu untuk PATCH; field jenis lain dikosongkan supaya bisa berganti jenis.
@@ -239,7 +277,7 @@
           const when = read(ev);
           const lastDay = ev.end.date ? addDays(ev.end.date, -1) : when.date;
           list.push({ ...when, title: when.title || '(tanpa judul)', lastDay,
-            calendarId: c.id, eventId: ev.id, calName: c.summaryOverride || c.summary || '',
+            calendarId: c.primary ? 'primary' : c.id, eventId: ev.id, calName: c.summaryOverride || c.summary || '',
             color: c.backgroundColor || '', writable: c.accessRole === 'owner' || c.accessRole === 'writer' });
         }
         page = result.nextPageToken;
@@ -256,5 +294,5 @@
     await client(token, fetchFn)('DELETE', eventsPath(event.calendarId) + '/' + event.eventId);
   }
 
-  window.KanbanCalendar = { sync, entries, external, update, remove };
+  window.KanbanCalendar = { sync, entries, external, update, remove, calendars, createCalendar, move };
 })();

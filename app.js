@@ -10,7 +10,7 @@
     email: null, profile: null, boards: [], items: {}, users: [],
     page: 'home', scopeId: '', projectId: '', query: '', taskView: 'kanban',
     detailId: null, detailTab: 'project', calView: 'week', calDate: null, trackerScope: '',
-    external: [], extRange: null
+    external: [], extRange: null, calendars: []
   };
   let store;
   const stops = { profile: null, boards: null, users: null };
@@ -114,7 +114,7 @@
 
   /* ---------- Google Calendar ---------- */
 
-  const TOKEN_KEY = 'kanban-calendar-token';
+  const TOKEN_KEY = 'kanban-calendar-token-2';
   const cal = { timer: null, busy: false, again: false };
 
   function calendarToken() {
@@ -148,6 +148,34 @@
     else save({ ...item, title, planDate: change ? change.date : '', start: change ? change.start : '', end: change ? change.end : '', ...stamp() });
   }
 
+  const calendarOf = b => b.gcal && b.gcal.owner === state.email ? b.gcal.id : 'primary';
+  const boardData = ({ id, ...data }) => data;
+
+  // Cari kalender bernama sama; kalau belum ada, buat baru.
+  async function findOrCreateCalendar(token, name) {
+    const clean = s => s.trim().toLowerCase().replace(/\s+/g, ' ');
+    const found = state.calendars.find(c => c.writable && c.id !== 'primary' && clean(c.name) === clean(name));
+    if (found) return found.id;
+    const id = await window.KanbanCalendar.createCalendar({ token, name: name.trim() });
+    state.calendars.push({ id, name: name.trim(), writable: true });
+    return id;
+  }
+
+  // Setiap scope punya kalender sendiri di Google Calendar.
+  async function ensureCalendars(token) {
+    state.calendars = await window.KanbanCalendar.calendars({ token });
+    if (!isSuper()) return;
+    for (const b of state.boards) {
+      const emptyDefault = window.KANBAN_INITIAL_DATA.some(d => d.id === b.id) && !(state.items[b.id] || []).length;
+      // Kalender yang sudah dihapus dari Google Calendar dibuat lagi.
+      const gone = b.gcal && b.gcal.owner === state.email && !state.calendars.some(c => c.id === b.gcal.id);
+      if ((b.gcal && !gone) || b.noCalendar || emptyDefault) continue;
+      const gcal = { id: await findOrCreateCalendar(token, b.name), owner: state.email };
+      b.gcal = gcal;
+      await store.saveBoard(b.id, boardData(b));
+    }
+  }
+
   async function syncCalendar(showResult) {
     const token = calendarToken();
     // Tunggu semua scope termuat, supaya acara tidak terhapus karena data belum datang.
@@ -155,16 +183,20 @@
     if (cal.busy) { cal.again = true; return; }
     cal.busy = true;
     calendarButton();
-    const named = type => all(type).map(i => ({ ...i, scopeName: scope(i.scopeId).name }));
     try {
+      await ensureCalendars(token);
+      const named = type => all(type).map(i => ({ ...i, scopeName: scope(i.scopeId).name,
+        calendarId: calendarOf(scope(i.scopeId)) }));
       const n = await window.KanbanCalendar.sync({
         token,
         data: {
           tasks: named('task').map(t => ({ ...t, done: isDone(t),
             linked: t.gcal && t.gcal.owner === state.email ? t.gcal : null })),
           blocks: named('block'),
-          routines: named('routine')
+          routines: named('routine'),
+          projects: named('project').filter(p => !scope(p.scopeId).noCalendar)
         },
+        calendars: state.calendars.filter(c => c.writable).map(c => c.id),
         apply: applyFromCalendar
       });
       await loadExternal(token);
@@ -235,6 +267,62 @@
   // Ambil perubahan dari Calendar saat kembali ke aplikasi dan tiap 5 menit.
   window.addEventListener('focus', () => scheduleSync(500));
   setInterval(() => { if (state.profile) { calendarButton(); scheduleSync(0); } }, 5 * 60000);
+
+  /* ---------- Impor dari aplikasi lama ---------- */
+
+  function importForm() {
+    openForm({
+      title: 'Impor data lama',
+      fields: [{ name: 'link', label: 'Link spreadsheet database aplikasi lama' }],
+      onSave: d => { importOld(d.link || ''); }
+    });
+  }
+
+  async function importOld(link) {
+    const match = link.match(/[-\w]{30,}/);
+    if (!match) return toast('Link spreadsheet tidak dikenali.');
+    try {
+      const token = await store.connectCalendar(true);
+      sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token, email: state.email, expires: Date.now() + 55 * 60000 }));
+      toast('Membaca data lama...');
+      const plan = window.KanbanImport.build(await window.KanbanImport.read({ token, sheetId: match[0] }), { today: today(), owner: state.email });
+      if (!confirm(`Impor ${plan.scopes.length} scope, ${plan.counts.project} project, ${plan.counts.task} task, ` +
+        `${plan.counts.note} catatan, lalu pindahkan ${plan.moves.length} jadwal Calendar ke kalender scope masing-masing?`)) return;
+
+      state.calendars = await window.KanbanCalendar.calendars({ token });
+      const calendarIds = {};
+      for (const s of plan.scopes) {
+        const old = scope(s.id);
+        const data = old ? boardData(old) : s.data;
+        if (!data.noCalendar && !data.gcal) {
+          data.gcal = { id: await findOrCreateCalendar(token, data.name), owner: state.email };
+        }
+        calendarIds[s.id] = data.gcal && data.gcal.id;
+        await store.saveBoard(s.id, data);
+      }
+      // Data yang sudah ada tidak ditimpa, jadi impor ulang aman.
+      for (const { scopeId, id, data } of plan.items) {
+        if ((state.items[scopeId] || []).some(i => i.id === id)) continue;
+        if (data.gcal) data.gcal.calendarId = calendarIds[scopeId] || 'primary';
+        await store.saveCard(scopeId, id, data);
+      }
+      let moved = 0;
+      for (const m of plan.moves) {
+        if (!calendarIds[m.scopeId]) continue;
+        try {
+          await window.KanbanCalendar.move({ token, eventId: m.eventId, to: calendarIds[m.scopeId] });
+          moved++;
+        } catch (err) {
+          if (![400, 403, 404, 410].includes(err.status)) throw err; // sudah dipindah atau sudah tidak ada
+        }
+      }
+      toast(`Impor selesai. ${moved} jadwal dipindahkan.`);
+      scheduleSync(1500);
+    } catch (err) {
+      console.error(err);
+      toast('Impor gagal: ' + err.message);
+    }
+  }
 
   /* ---------- Formulir ---------- */
 
@@ -470,6 +558,9 @@
         { name: 'name', label: 'Nama scope', value: b && b.name, required: true, max: 60 },
         { name: 'kind', label: 'Jenis', type: 'select', options: SCOPE_TYPES.map(t => [t, t]), value: b ? b.kind || 'Lainnya' : 'Kantor' },
         { name: 'desc', label: 'Keterangan', type: 'textarea', value: b && b.desc },
+        { name: 'calendar', label: 'Kalender Google', type: 'select', value: b && b.gcal && b.gcal.owner === state.email ? b.gcal.id : '',
+          options: [['', 'Otomatis (kalender sesuai nama scope)'],
+            ...state.calendars.filter(c => c.writable).map(c => [c.id, c.id === 'primary' ? 'Kalender utama' : c.name])] },
         { name: 'columns', label: 'Kolom Kanban (satu baris satu kolom, baris terakhir = selesai)', type: 'textarea', rows: 5, required: true,
           value: b ? b.columns.map(c => c.name).join('\n') : 'Rencana\nDikerjakan\nSelesai' }
       ],
@@ -491,7 +582,12 @@
           used.add(c.id);
         });
         const id = b ? b.id : newId();
-        run(store.saveBoard(id, { name: d.name, kind: d.kind, desc: d.desc, columns, order: b ? b.order || 0 : Date.now() }));
+        // Pilihan kalender hanya diubah bila daftar kalender sudah termuat.
+        const gcal = d.calendar ? { id: d.calendar, owner: state.email }
+          : state.calendars.length ? null : (b && b.gcal) || null;
+        run(store.saveBoard(id, { ...(b ? boardData(b) : {}), name: d.name, kind: d.kind, desc: d.desc, columns,
+          gcal, order: b ? b.order || 0 : Date.now() }));
+        scheduleSync();
       },
       onDelete: b && (() => { state.detailId = null; run(store.deleteBoard(b.id)); })
     });
@@ -553,11 +649,13 @@
       group('Selesai', done));
   }
 
-  function externalOn(date) {
+  function externalOn(date, scopeId) {
     // Acara yang sudah menjadi task terjadwal tidak ditampilkan dua kali.
     const linked = new Set(all('task').filter(t => t.planDate && t.gcal && t.gcal.owner === state.email)
       .map(t => t.gcal.eventId));
-    return state.external.filter(ev => ev.date <= date && date <= ev.lastDay && !linked.has(ev.eventId))
+    const calendar = scopeId && scope(scopeId) && calendarOf(scope(scopeId));
+    return state.external.filter(ev => ev.date <= date && date <= ev.lastDay && !linked.has(ev.eventId)
+      && (!scopeId || (calendar !== 'primary' && ev.calendarId === calendar)))
       .map(ev => ({ ...ev, kind: 'google', open: () => externalForm(ev) }));
   }
 
@@ -571,7 +669,7 @@
         .map(k => ({ ...k, kind: 'block', open: () => blockForm(k) })),
       ...all('task', scopeId).filter(t => t.planDate === date)
         .map(t => ({ ...t, kind: 'task' + (isDone(t) ? ' done' : ''), open: () => taskForm(t) })),
-      ...(scopeId ? [] : externalOn(date))
+      ...externalOn(date, scopeId)
     ].sort((a, z) => (a.start || '').localeCompare(z.start || ''));
   }
   const timeText = e => e.start ? e.start + (e.end ? '–' + e.end : '') : 'Tanpa jam';
@@ -795,7 +893,9 @@
     if (!b) {
       const kinds = SCOPE_TYPES.filter(k => state.boards.some(x => (x.kind || 'Lainnya') === k));
       return [
-        heading('Scope Kerja', isSuper() ? button('+ Scope baru', 'btn primary', () => scopeForm(null)) : null),
+        heading('Scope Kerja',
+          isSuper() && store.connectCalendar ? button('Impor data lama', 'btn', importForm) : null,
+          isSuper() ? button('+ Scope baru', 'btn primary', () => scopeForm(null)) : null),
         el('p', 'muted', 'Setiap scope (kantor, freelance, usaha) punya project, task, catatan, dan jadwal sendiri.'),
         ...kinds.flatMap(k => [el('h2', '', k), grid(state.boards.filter(x => (x.kind || 'Lainnya') === k).map(scopeCard), '')]),
         state.boards.length ? null : empty('Belum ada scope.')
