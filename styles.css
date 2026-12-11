@@ -103,6 +103,8 @@ main { max-width: 1100px; margin: 0 auto; padding: 16px 14px 96px; }
 .chip.routine, .event.routine { background: repeating-linear-gradient(45deg, #dcecf7, #dcecf7 6px, #cfe4f3 6px, #cfe4f3 12px); border-left: 3px solid #1f6f9f; }
 .chip.block, .event.block { background: var(--accent); color: #fff; }
 .chip.task, .event.task { background: #fdf0d0; border-left: 3px solid #dc9a04; }
+.chip.google, .event.google { background: #e6f4ea; border-left: 3px solid #188038; }
+.row-item.agenda.google { border-left-color: #188038; }
 .chip.done, .event.done { opacity: .55; text-decoration: line-through; }
 
 .cal { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }

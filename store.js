@@ -73,6 +73,7 @@
       async connectCalendar() {
         const calendar = new A.GoogleAuthProvider();
         calendar.addScope('https://www.googleapis.com/auth/calendar.events');
+        calendar.addScope('https://www.googleapis.com/auth/calendar.calendarlist.readonly');
         calendar.setCustomParameters({ login_hint: auth.currentUser.email });
         const result = await A.reauthenticateWithPopup(auth.currentUser, calendar);
         return A.GoogleAuthProvider.credentialFromResult(result).accessToken;

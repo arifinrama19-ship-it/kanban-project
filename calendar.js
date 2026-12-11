@@ -1,7 +1,24 @@
 // Sinkron dua arah dengan Google Calendar (kalender utama pengguna).
 // Email pengingat dikirim oleh Google Calendar sendiri.
 (function () {
-  const API = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+  const ROOT = 'https://www.googleapis.com/calendar/v3';
+  const eventsPath = calendarId => '/calendars/' + encodeURIComponent(calendarId) + '/events';
+
+  function client(token, fetchFn) {
+    const doFetch = fetchFn || window.fetch.bind(window);
+    return async function request(method, path, payload) {
+      const res = await doFetch(ROOT + path, {
+        method,
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: payload && JSON.stringify(payload)
+      });
+      if (res.ok) return res.status === 204 ? null : res.json();
+      const detail = await res.json().catch(() => ({}));
+      const err = new Error((detail.error && detail.error.message) || 'Calendar ' + res.status);
+      err.status = res.status;
+      throw err;
+    };
+  }
   const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   const pad = n => String(n).padStart(2, '0');
   const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -29,7 +46,10 @@
       list.push(e);
     };
     tasks.forEach(t => {
-      if (t.planDate) add('plan', t, 's', { date: t.planDate, start: t.start || '', end: t.end || '' });
+      if (t.planDate) {
+        add('plan', t, 's', { date: t.planDate, start: t.start || '', end: t.end || '' });
+        if (t.linked) list[list.length - 1].link = t.linked;
+      }
       if (t.due) add('due', t, 'd', { date: t.due });
     });
     blocks.forEach(b => add('block', b, 'b', { date: b.date, start: b.start, end: b.end }));
@@ -77,19 +97,8 @@
 
   // apply(entry, perubahan) dipanggil bila acara diubah di Calendar; null = dihapus di Calendar.
   async function sync({ token, data, apply, fetchFn }) {
-    const doFetch = fetchFn || window.fetch.bind(window);
-    async function call(method, path, payload) {
-      const res = await doFetch(API + path, {
-        method,
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: payload && JSON.stringify(payload)
-      });
-      if (res.ok) return res.status === 204 ? null : res.json();
-      const detail = await res.json().catch(() => ({}));
-      const err = new Error((detail.error && detail.error.message) || 'Calendar ' + res.status);
-      err.status = res.status;
-      throw err;
-    }
+    const request = client(token, fetchFn);
+    const call = (method, path, payload) => request(method, eventsPath('primary') + path, payload);
 
     const found = new Map();
     let page = '';
@@ -107,7 +116,41 @@
     const push = async e => { await call('PUT', '/' + e.id, body(e)); tally.toCalendar++; };
     const markSig = (e, sig) => call('PATCH', '/' + e.id, { extendedProperties: { private: { sig } } }).catch(() => {});
 
+    // Acara asli milik pengguna: hanya judul dan waktunya yang disentuh, tidak pernah dihapus.
+    async function syncLinked(e) {
+      const path = eventsPath(e.link.calendarId) + '/' + e.link.eventId;
+      let ev;
+      try { ev = await request('GET', path); }
+      catch (err) { if (err.status !== 404 && err.status !== 410) throw err; }
+      if (!ev || ev.status === 'cancelled') {
+        await apply(e, null);
+        tally.fromCalendar++;
+        return;
+      }
+      const props = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      const mine = signature(e);
+      const done = e.done ? '1' : '0';
+      const remote = read(ev);
+      const theirs = signature({ ...remote, days: null });
+      const mark = sig => ({ extendedProperties: { private: { kpsig: sig, kpdone: done } } });
+      const push = async () => {
+        await request('PATCH', path, { ...times(e), summary: (e.done ? '✓ ' : '') + e.title, ...mark(mine) });
+        tally.toCalendar++;
+      };
+      if (theirs === mine) {
+        if ((props.kpdone || '0') !== done) return push();
+        if (props.kpsig !== mine) await request('PATCH', path, mark(mine));
+        return;
+      }
+      const pull = theirs !== props.kpsig && (props.kpsig === mine || Date.parse(ev.updated) > e.updatedAt);
+      if (!pull) return push();
+      await apply(e, remote);
+      await request('PATCH', path, mark(theirs));
+      tally.fromCalendar++;
+    }
+
     for (const e of list) {
+      if (e.link) { await syncLinked(e); continue; }
       let ev = found.get(e.id);
       if (!ev) {
         if (!e.days && e.date < oldest) continue; // data lama tidak dikirim
@@ -153,7 +196,7 @@
     }
 
     // Acara yang datanya sudah dihapus atau jadwalnya dikosongkan.
-    const wanted = new Set(list.map(e => e.id));
+    const wanted = new Set(list.filter(e => !e.link).map(e => e.id));
     for (const ev of found.values()) {
       if (wanted.has(ev.id) || ev.status === 'cancelled' || ev.recurringEventId) continue;
       await call('PATCH', '/' + ev.id, { status: 'cancelled', extendedProperties: { private: { sig: 'x' } } });
@@ -162,5 +205,56 @@
     return tally;
   }
 
-  window.KanbanCalendar = { sync, entries };
+  // Bentuk waktu untuk PATCH; field jenis lain dikosongkan supaya bisa berganti jenis.
+  function times(e) {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!e.start) return { start: { date: e.date, dateTime: null }, end: { date: addDays(e.date, 1), dateTime: null } };
+    const end = e.end && e.end > e.start ? e.end : plusHour(e.start);
+    const at = t => ({ dateTime: e.date + 'T' + t + ':00', timeZone, date: null });
+    return { start: at(e.start), end: at(end) };
+  }
+
+  // Semua acara lain di kalender pengguna dalam rentang tanggal (selain buatan aplikasi).
+  async function external({ token, from, to, fetchFn }) {
+    const request = client(token, fetchFn);
+    let calendars;
+    try {
+      calendars = (await request('GET', '/users/me/calendarList')).items
+        .filter(c => !c.hidden && c.selected !== false);
+    } catch (err) {
+      if (err.status !== 403) throw err;
+      calendars = [{ id: 'primary', summary: 'Kalender utama', accessRole: 'owner' }];
+    }
+    const list = [];
+    for (const c of calendars) {
+      let page = '';
+      do {
+        const result = await request('GET', eventsPath(c.id) + '?singleEvents=true&maxResults=2500' +
+          '&timeMin=' + encodeURIComponent(new Date(from + 'T00:00').toISOString()) +
+          '&timeMax=' + encodeURIComponent(new Date(to + 'T23:59').toISOString()) +
+          (page ? '&pageToken=' + encodeURIComponent(page) : ''));
+        for (const ev of result.items || []) {
+          const props = (ev.extendedProperties && ev.extendedProperties.private) || {};
+          if (ev.status === 'cancelled' || !ev.start || props.kp === '1') continue;
+          const when = read(ev);
+          const lastDay = ev.end.date ? addDays(ev.end.date, -1) : when.date;
+          list.push({ ...when, title: when.title || '(tanpa judul)', lastDay,
+            calendarId: c.id, eventId: ev.id, calName: c.summaryOverride || c.summary || '',
+            color: c.backgroundColor || '', writable: c.accessRole === 'owner' || c.accessRole === 'writer' });
+        }
+        page = result.nextPageToken;
+      } while (page);
+    }
+    return list;
+  }
+
+  async function update({ token, event, change, fetchFn }) {
+    await client(token, fetchFn)('PATCH', eventsPath(event.calendarId) + '/' + event.eventId,
+      { ...times(change), summary: change.title });
+  }
+  async function remove({ token, event, fetchFn }) {
+    await client(token, fetchFn)('DELETE', eventsPath(event.calendarId) + '/' + event.eventId);
+  }
+
+  window.KanbanCalendar = { sync, entries, external, update, remove };
 })();

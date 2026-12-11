@@ -9,7 +9,8 @@
   const state = {
     email: null, profile: null, boards: [], items: {}, users: [],
     page: 'home', scopeId: '', projectId: '', query: '', taskView: 'kanban',
-    detailId: null, detailTab: 'project', calView: 'week', calDate: null, trackerScope: ''
+    detailId: null, detailTab: 'project', calView: 'week', calDate: null, trackerScope: '',
+    external: [], extRange: null
   };
   let store;
   const stops = { profile: null, boards: null, users: null };
@@ -65,7 +66,9 @@
   }
   window.kanbanError = err => {
     console.error(err);
-    toast(err && err.code === 'permission-denied'
+    toast(err && err.code === 'auth/popup-blocked'
+      ? 'Jendela Google diblokir browser. Izinkan pop-up atau buka aplikasi di Chrome.'
+      : err && err.code === 'permission-denied'
       ? 'Akses ditolak. Cek peran Anda atau firestore.rules.'
       : 'Gagal: ' + (err && (err.code || err.message) || err));
   };
@@ -133,6 +136,8 @@
   function applyFromCalendar(entry, change) {
     const item = all(entry.kind === 'block' ? 'block' : 'task', entry.item.scopeId).find(i => i.id === entry.item.id);
     if (!item) return;
+    // Acara asli dihapus di Calendar: putuskan tautannya juga.
+    if (!change && entry.link) item.gcal = null;
     if (entry.kind === 'block') {
       if (change) save({ ...item, ...change, ...stamp() });
       else if (isSuper()) remove(item);
@@ -155,13 +160,15 @@
       const n = await window.KanbanCalendar.sync({
         token,
         data: {
-          tasks: named('task').map(t => ({ ...t, done: isDone(t) })),
+          tasks: named('task').map(t => ({ ...t, done: isDone(t),
+            linked: t.gcal && t.gcal.owner === state.email ? t.gcal : null })),
           blocks: named('block'),
           routines: named('routine')
         },
         apply: applyFromCalendar
       });
-      if (showResult) toast(`Calendar tersinkron: ${n.toCalendar} dikirim, ${n.fromCalendar} diambil, ${n.removed} dihapus.`);
+      await loadExternal(token);
+      if (showResult) toast(`Calendar tersinkron: ${n.toCalendar} dikirim, ${n.fromCalendar} diambil, ${n.removed} dihapus, ${state.external.length} jadwal lain tampil.`);
     } catch (err) {
       console.error(err);
       if (err.status === 401) sessionStorage.removeItem(TOKEN_KEY);
@@ -170,6 +177,51 @@
     cal.busy = false;
     calendarButton();
     if (cal.again) { cal.again = false; scheduleSync(); }
+  }
+
+  // Jadwal lain yang sudah ada di Google Calendar. Hanya ditampilkan, tidak disimpan ke database.
+  async function loadExternal(token) {
+    const center = state.calDate || today();
+    const from = addDays(center < today() ? center : today(), -40);
+    const to = addDays(center > today() ? center : today(), 60);
+    state.external = await window.KanbanCalendar.external({ token, from, to });
+    state.extRange = { from, to };
+    render();
+  }
+
+  function externalForm(ev) {
+    const token = calendarToken();
+    if (!token) return toast('Klik Hubungkan Calendar dulu.');
+    if (!ev.writable) return toast('Kalender "' + ev.calName + '" hanya bisa dibaca.');
+    const done = () => { toast('Google Calendar diperbarui.'); scheduleSync(300); };
+    openForm({
+      title: 'Jadwal dari ' + ev.calName,
+      confirmText: 'Hapus acara ini dari Google Calendar?',
+      anyoneCanDelete: true,
+      fields: [
+        { name: 'title', label: 'Kegiatan', value: ev.title, required: true },
+        { name: 'date', label: 'Tanggal', type: 'date', value: ev.date, required: true },
+        { name: 'start', label: 'Jam mulai', type: 'time', value: ev.start, half: true },
+        { name: 'end', label: 'Jam selesai', type: 'time', value: ev.end, half: true },
+        { name: 'toScope', label: 'Jadikan task Kanban', type: 'select', value: '',
+          options: [['', 'Tidak'], ...state.boards.map(b => [b.id, 'Ya, di scope ' + b.name])] }
+      ],
+      onSave: d => {
+        if (!d.title || badTime(d)) return false;
+        const change = { title: d.title, date: d.date, start: d.start, end: d.start ? d.end : '' };
+        if (d.toScope) {
+          save({ id: newId(), scopeId: d.toScope, type: 'task', title: d.title, columnId: scope(d.toScope).columns[0].id,
+            priority: 'sedang', checklist: [], planDate: change.date, start: change.start, end: change.end,
+            gcal: { calendarId: ev.calendarId, eventId: ev.eventId, owner: state.email },
+            createdAt: Date.now(), ...stamp() });
+          toast('Task dibuat dan tertaut ke jadwal.');
+          scheduleSync(500);
+          return;
+        }
+        run(window.KanbanCalendar.update({ token, event: ev, change }).then(done));
+      },
+      onDelete: () => run(window.KanbanCalendar.remove({ token, event: ev }).then(done))
+    });
   }
 
   $('btnCalendar').onclick = async () => {
@@ -186,8 +238,9 @@
 
   /* ---------- Formulir ---------- */
 
-  let formSave, formDelete;
-  function openForm({ title, fields, onSave, onDelete }) {
+  let formSave, formDelete, formConfirm;
+  function openForm({ title, fields, onSave, onDelete, confirmText, anyoneCanDelete }) {
+    formConfirm = confirmText || 'Hapus data ini? Tidak bisa dibatalkan.';
     $('formTitle').textContent = title;
     const form = $('formDyn');
     const box = $('formFields');
@@ -226,7 +279,7 @@
     }));
     formSave = onSave;
     formDelete = onDelete;
-    $('btnDelete').hidden = !onDelete || !isSuper();
+    $('btnDelete').hidden = !onDelete || !(isSuper() || anyoneCanDelete);
     $('dlgForm').showModal();
   }
   $('formDyn').onsubmit = e => {
@@ -243,7 +296,7 @@
     if (formSave(data) !== false) $('dlgForm').close();
   };
   $('btnDelete').onclick = () => {
-    if (!confirm('Hapus data ini? Tidak bisa dibatalkan.')) return;
+    if (!confirm(formConfirm)) return;
     $('dlgForm').close();
     formDelete();
   };
@@ -500,7 +553,15 @@
       group('Selesai', done));
   }
 
-  // Semua yang terjadwal pada satu tanggal: rutinitas, blok, dan task.
+  function externalOn(date) {
+    // Acara yang sudah menjadi task terjadwal tidak ditampilkan dua kali.
+    const linked = new Set(all('task').filter(t => t.planDate && t.gcal && t.gcal.owner === state.email)
+      .map(t => t.gcal.eventId));
+    return state.external.filter(ev => ev.date <= date && date <= ev.lastDay && !linked.has(ev.eventId))
+      .map(ev => ({ ...ev, kind: 'google', open: () => externalForm(ev) }));
+  }
+
+  // Semua yang terjadwal pada satu tanggal: rutinitas, blok, task, dan jadwal Google.
   function events(date, scopeId) {
     const day = parse(date).getDay();
     return [
@@ -509,7 +570,8 @@
       ...all('block', scopeId).filter(k => k.date === date)
         .map(k => ({ ...k, kind: 'block', open: () => blockForm(k) })),
       ...all('task', scopeId).filter(t => t.planDate === date)
-        .map(t => ({ ...t, kind: 'task' + (isDone(t) ? ' done' : ''), open: () => taskForm(t) }))
+        .map(t => ({ ...t, kind: 'task' + (isDone(t) ? ' done' : ''), open: () => taskForm(t) })),
+      ...(scopeId ? [] : externalOn(date))
     ].sort((a, z) => (a.start || '').localeCompare(z.start || ''));
   }
   const timeText = e => e.start ? e.start + (e.end ? '–' + e.end : '') : 'Tanpa jam';
@@ -518,7 +580,7 @@
     if (!list.length) return empty('Tidak ada jadwal.');
     return wrap('div', 'list', ...list.map(e => clickable(wrap('div', 'row-item agenda ' + e.kind,
       el('span', 'time', timeText(e)),
-      wrap('div', 'info', el('div', 'title', e.title), el('small', '', scope(e.scopeId).name))), e.open)));
+      wrap('div', 'info', el('div', 'title', e.title), el('small', '', e.calName !== undefined ? e.calName : scope(e.scopeId).name))), e.open)));
   }
 
   function stats(tasks) {
@@ -662,6 +724,7 @@
         node.style.height = (to - from) / 60 * HOUR - 2 + 'px';
         node.style.left = lane / lanes.length * 100 + '%';
         node.style.width = 100 / lanes.length + '%';
+        if (e.color) node.style.borderLeft = '4px solid ' + e.color;
         body.append(node);
       });
       return wrap('div', 'cal-col', head, body);
@@ -690,6 +753,8 @@
   }
 
   function calendarPage() {
+    // Pindah ke tanggal di luar rentang yang sudah diambil: ambil lagi.
+    if (state.extRange && (state.calDate < state.extRange.from || state.calDate > state.extRange.to)) scheduleSync(300);
     const monday = weekStart(state.calDate);
     const title = state.calView === 'day' ? fmt(state.calDate, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
       : state.calView === 'week' ? fmt(monday) + ' – ' + fmt(addDays(monday, 6), { day: 'numeric', month: 'short', year: 'numeric' })
@@ -704,7 +769,7 @@
         button('›', 'btn small', () => shiftCalendar(1)),
         el('strong', '', title), el('span', 'grow'),
         toggle([['day', 'Hari'], ['week', 'Minggu'], ['month', 'Bulan']], state.calView, v => { state.calView = v; render(); })),
-      wrap('div', 'legend', el('span', 'chip routine', 'Rutin'), el('span', 'chip block', 'Blok jadwal'), el('span', 'chip task', 'Task terjadwal')),
+      wrap('div', 'legend', el('span', 'chip routine', 'Rutin'), el('span', 'chip block', 'Blok jadwal'), el('span', 'chip task', 'Task terjadwal'), el('span', 'chip google', 'Google Calendar')),
       state.calView === 'month' ? monthGrid()
         : timeGrid(state.calView === 'day' ? [state.calDate] : Array.from({ length: 7 }, (_, i) => addDays(monday, i)))
     ];
@@ -980,7 +1045,7 @@
     stopItems();
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     Object.assign(state, { email: user && user.email, profile: null, boards: [], users: [],
-      page: 'home', scopeId: '', projectId: '', detailId: null, calDate: today() });
+      page: 'home', scopeId: '', projectId: '', detailId: null, calDate: today(), external: [], extRange: null });
     if (!user) return showGate('Masuk dengan akun Google yang sudah didaftarkan.', { login: true });
 
     showGate('Memuat data...');
