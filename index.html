@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f4e79">
+  <title>Kanban Project</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="demoBanner" class="banner" hidden>
+    Mode coba: Firebase belum diisi, data hanya tersimpan di browser ini.
+  </div>
+
+  <header id="topbar" hidden>
+    <strong class="brand">Kanban Project</strong>
+    <span id="who" class="who"></span>
+    <button id="btnTeam" class="btn ghost" hidden>Kelola Tim</button>
+    <button id="btnLogout" class="btn ghost">Keluar</button>
+  </header>
+
+  <section id="gate" class="gate">
+    <img src="icon.svg" alt="" width="72" height="72">
+    <h1>Kanban Project</h1>
+    <p id="gateMsg">Memuat...</p>
+    <button id="btnLogin" class="btn primary" hidden>Masuk dengan Google</button>
+    <button id="btnSwitch" class="btn" hidden>Ganti akun</button>
+  </section>
+
+  <main id="app" hidden>
+    <nav class="boardbar">
+      <div id="tabs" class="tabs"></div>
+      <button id="btnNewBoard" class="btn small" hidden>+ Papan</button>
+      <button id="btnEditBoard" class="btn small" hidden>Atur Papan</button>
+    </nav>
+    <input id="search" class="search" type="search" placeholder="Cari kartu atau penanggung jawab">
+    <div id="columns" class="columns"></div>
+  </main>
+
+  <dialog id="dlgCard">
+    <form method="dialog" id="formCard">
+      <h2 id="cardHeading">Kartu</h2>
+      <label>Judul<input name="title" required maxlength="140"></label>
+      <label>Catatan<textarea name="desc" rows="3" maxlength="4000"></textarea></label>
+      <div class="row">
+        <label>Kolom<select name="columnId"></select></label>
+        <label>Prioritas
+          <select name="priority">
+            <option value="rendah">Rendah</option>
+            <option value="sedang">Sedang</option>
+            <option value="tinggi">Tinggi</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Penanggung jawab<input name="assignee" maxlength="60"></label>
+        <label>Tenggat<input name="due" type="date"></label>
+      </div>
+      <label>Checklist (satu baris satu tugas, awali "x " jika selesai)
+        <textarea name="checklist" rows="4" maxlength="4000"></textarea>
+      </label>
+      <div class="actions">
+        <button type="button" id="btnDeleteCard" class="btn danger">Hapus</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Batal</button>
+        <button class="btn primary" value="save">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgBoard">
+    <form method="dialog" id="formBoard">
+      <h2 id="boardHeading">Papan</h2>
+      <label>Nama papan<input name="name" required maxlength="60"></label>
+      <label>Kolom (satu baris satu kolom)<textarea name="columns" rows="6" required></textarea></label>
+      <div class="actions">
+        <button type="button" id="btnDeleteBoard" class="btn danger">Hapus papan</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Batal</button>
+        <button class="btn primary" value="save">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlgTeam">
+    <h2>Kelola Tim</h2>
+    <ul id="memberList" class="members"></ul>
+    <form id="formMember">
+      <h3>Tambah atau ubah anggota</h3>
+      <label>Nama<input name="name" required maxlength="60"></label>
+      <label>Email Google<input name="email" type="email" required></label>
+      <label>Peran
+        <select name="role">
+          <option value="limited">User Terbatas</option>
+          <option value="super">Super User</option>
+        </select>
+      </label>
+      <fieldset id="memberBoards"><legend>Papan yang boleh diakses</legend></fieldset>
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Tutup</button>
+        <button class="btn primary">Simpan anggota</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="firebase-config.js"></script>
+  <script src="initial-data.js"></script>
+  <script src="store.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

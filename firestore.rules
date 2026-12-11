@@ -1,0 +1,40 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function email() {
+      return request.auth.token.email.lower();
+    }
+    // GANTI dengan Gmail Anda (huruf kecil), sama dengan di firebase-config.js
+    function isOwner() {
+      return email() == 'arifinrama19@gmail.com';
+    }
+    function myDoc() {
+      return /databases/$(database)/documents/users/$(email());
+    }
+    function isSuper() {
+      return signedIn() && (isOwner() || (exists(myDoc()) && get(myDoc()).data.role == 'super'));
+    }
+    function canBoard(boardId) {
+      return isSuper() || (signedIn() && exists(myDoc()) && boardId in get(myDoc()).data.boards);
+    }
+
+    match /users/{userEmail} {
+      allow get: if isSuper() || (signedIn() && userEmail == email());
+      allow list, create, update, delete: if isSuper();
+    }
+
+    match /boards/{boardId} {
+      allow get: if canBoard(boardId);
+      allow list, create, update, delete: if isSuper();
+
+      match /cards/{cardId} {
+        allow read, create, update: if canBoard(boardId);
+        allow delete: if isSuper();
+      }
+    }
+  }
+}
